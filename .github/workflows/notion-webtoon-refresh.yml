@@ -3,12 +3,13 @@ name: Notion webtoon refresh dispatcher
 on:
   schedule:
     # Same durable-resume cadence as the former private workflow.
-    # KST 03:17–05:07: one daily cycle with short wake-ups.
-    - cron: '17,27,37,47,57 18 * * *'
-    - cron: '7,17,27,37,47,57 19 * * *'
-    - cron: '7 20 * * *'
-    # KST 09:17 and 15:17: catch a delayed or interrupted run.
-    - cron: '17 0,6 * * *'
+    # KST 06:17–08:07 (server WEBTOON_DAILY_START_HOUR=6, moved from 03:17
+    # on 2026-11-25 so the run does not overlap late-night reading).
+    - cron: '17,27,37,47,57 21 * * *'
+    - cron: '7,17,27,37,47,57 22 * * *'
+    - cron: '7 23 * * *'
+    # KST 12:17 and 18:17: catch a delayed or interrupted run.
+    - cron: '17 3,9 * * *'
   workflow_dispatch:
   push:
     branches: [main]
@@ -65,7 +66,7 @@ jobs:
                   with urllib.request.urlopen(request, timeout=min(140, remaining)) as response:
                       result = json.load(response)
 
-                  if result.get('status') not in ('running', 'done'):
+                  if result.get('status') not in ('running', 'done', 'waiting'):
                       raise ValueError('Unexpected scheduler response')
                   print(
                       'phase=%s completed=%s total=%s errors=%s'
@@ -79,6 +80,7 @@ jobs:
                   )
                   print(
                       'Already complete today.' if result.get('done')
+                      else 'Before the daily start hour; nothing started.' if result.get('status') == 'waiting'
                       else 'Accepted. Render continues from its durable cursor.',
                       flush=True,
                   )
