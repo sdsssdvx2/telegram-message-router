@@ -1,0 +1,23 @@
+name: Outside watch (healthz)
+
+on:
+  schedule:
+    # Twice a day, KST 09:30 and 21:30 (after the webtoon morning run).
+    - cron: '30 0,12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: outside-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read my-little-kitchen, supplement-ledger and webtoon health
+        run: python3 .github/scripts/outside-watch.py
