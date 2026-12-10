@@ -38,7 +38,38 @@ jobs:
           endpoint = 'https://notion-webtoon-sync-sdsssdvx2.onrender.com/api/scheduled-refresh'
           token_url = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=webtoon-sync-sdsssdvx2'
           deadline = time.monotonic() + 240
+          DAY, STUCK = 24 * 3600, 6 * 3600
 
+          def seconds(value):
+              return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+          def refresh_problem(result, now):
+              # A wake-up that was accepted is not enough: the server's own
+              # daily state must show no paused worker and a recent finish.
+              error = result.get('worker_error')
+              if error:
+                  kind = error.get('type') if isinstance(error, dict) else error
+                  return '웹툰 서버 작업이 오류로 멈춤(%s)' % (str(kind or '')[:40] or '종류 모름')
+              phase = result.get('phase')
+              started = seconds(result.get('started_at'))
+              finished = seconds(result.get('finished_at'))
+              if phase == 'running':
+                  if started is not None and 0 <= now - started <= STUCK:
+                      return None
+                  return '웹툰 서버 작업이 6시간 넘게 끝나지 않음'
+              last = finished if finished is not None else (started if phase == 'done' else None)
+              if last is None:
+                  return '웹툰 서버에 완료 기록이 없음'
+              age = now - last
+              if age <= DAY:
+                  return None
+              # This wake-up has just started today's run from yesterday's
+              # finished state; the next wake-up reports its progress.
+              if result.get('status') == 'running' and age <= 2 * DAY:
+                  return None
+              return '웹툰 서버 마지막 완료가 %d시간 전' % int(age // 3600)
+
+          result = None
           for attempt in range(3):
               remaining = deadline - time.monotonic()
               if remaining <= 1:
@@ -96,4 +127,9 @@ jobs:
                           'Repeated connection failures; durable cursor will resume next wake-up.'
                       )
                   time.sleep(min(10, max(0, deadline - time.monotonic())))
+
+          problem = refresh_problem(result, time.time())
+          if problem:
+              print('::error::' + problem, flush=True)
+              raise SystemExit(problem)
           PY

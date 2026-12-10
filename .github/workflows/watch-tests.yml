@@ -1,0 +1,21 @@
+name: Test watch workflows
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/notion-webtoon-refresh.yml'
+      - '.github/workflows/keepalive.yml'
+      - '.github/workflows/outside-watch.yml'
+      - '.github/workflows/watch-tests.yml'
+      - '.github/scripts/keepalive.sh'
+      - '.github/scripts/outside-watch.py'
+      - '.github/scripts/test-watch-workflows.py'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 .github/scripts/test-watch-workflows.py
