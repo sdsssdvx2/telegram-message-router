@@ -19,6 +19,8 @@
 - PR 때만 도는 테스트: `eternal-android-monitor-test.yml`, `watch-tests.yml`(정해진 paths가 바뀐 PR만).
 - 이 문서 같은 PR은 `main`으로 올린다. 루트 `AGENTS.md`는 어떤 워크플로의 paths에도 없어 병합해도 아무 워크플로가 돌지 않는다.
 
+- 바깥 감시의 판정: 처리 못 한 주문 줄 1~2개와 웹툰 서버의 429는 바로 실패시키지 않고 실행 화면에 경고(`::warning::`)로만 남긴다. 줄이 3개 이상이거나 7일 이어지면, 429가 다음 실행(6시간 넘게 뒤)에도 그대로면 실패한다. 한도는 `.github/scripts/outside-watch.py` 맨 위 상수, 언제 처음 봤는지는 Actions 캐시(`outside-watch-memory-…`)에 있다. 캐시를 지우면 세던 날수만 처음으로 돌아간다.
+
 ## 3. 로컬에서 시험 돌리는 명령
 
 워크플로의 test 단계 기준. 둘 다 `urllib.request.urlopen`을 가짜로 바꿔 네트워크 없이 돈다(keepalive 시험은 임시 폴더의 git 저장소를 쓴다).

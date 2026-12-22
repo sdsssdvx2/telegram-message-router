@@ -93,7 +93,7 @@ class WebtoonRefreshTests(unittest.TestCase):
 
 
 class OutsideWatchTests(unittest.TestCase):
-    def run_watch(self, answers):
+    def run_watch(self, answers, now=NOW, memory=None):
         """answers: url -> list of (status, data) returned in order."""
         calls = {}
         def fetch(url, timeout):
@@ -102,7 +102,7 @@ class OutsideWatchTests(unittest.TestCase):
             return queue.pop(0) if len(queue) > 1 else queue[0]
         output = io.StringIO()
         with patch.object(watch, 'fetch', fetch), contextlib.redirect_stdout(output):
-            code = watch.main(sleep=lambda s: None, now=lambda: NOW)
+            code = watch.main(sleep=lambda s: None, now=lambda: now, memory_path=memory)
         return code, output.getvalue(), calls
 
     def healthy(self):
@@ -183,6 +183,140 @@ class OutsideWatchTests(unittest.TestCase):
         self.assertEqual(code, 1)
         line = self.error_line(out)
         self.assertIn('레시피 응답 없음; 영양제 HTTP 503', line)
+
+    # ---- tolerated once, reported when it lasts ----
+    def memory(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        return os.path.join(folder, 'memory.json')
+
+    def with_lines(self, count, now=NOW, why=('unresolved_lines',), extra=()):
+        """The recipe page with unsorted order lines; the other two are healthy at `now`."""
+        answers = self.healthy_at(now)
+        answers[watch.TARGETS[0][1]] = [(200, {'status': 'warn', 'checks': [
+            {'name': '주문 자동 등록', 'status': 'warn', 'why': list(why), 'last_run': {'unresolved': count}}, *extra]})]
+        return answers
+
+    def healthy_at(self, now):
+        answers = self.healthy()
+        answers[watch.TARGETS[2][1]] = [(200, {'status': 'ok', 'refresh': {
+            'loaded': True, 'phase': 'done', 'finished_at': now - 3 * HOUR}})]
+        return answers
+
+    def with_429(self, now=NOW, target=2, then=()):
+        answers = self.healthy_at(now)
+        answers[watch.TARGETS[target][1]] = [(429, None), *then]
+        return answers
+
+    def test_429_that_clears_within_the_run_passes(self):
+        good = self.healthy()[watch.TARGETS[2][1]][0]
+        code, out, calls = self.run_watch(self.with_429(then=[(429, None), good]))
+        self.assertEqual((code, calls[watch.TARGETS[2][1]]), (0, 3))
+        self.assertNotIn('::', out)
+
+    def test_waking_up_after_a_429_still_gets_its_own_retries(self):
+        good = self.healthy()[watch.TARGETS[2][1]][0]
+        code, _, calls = self.run_watch(self.with_429(then=[(None, None), (502, None), good]))
+        self.assertEqual((code, calls[watch.TARGETS[2][1]]), (0, 4))
+
+    def test_webtoon_429_for_one_whole_run_only_warns(self):
+        code, out, calls = self.run_watch(self.with_429(), memory=self.memory())
+        self.assertEqual((code, calls[watch.TARGETS[2][1]]), (0, 6))
+        self.assertIn('::warning::', out)
+        self.assertIn('웹툰 서버 HTTP 429', out)
+
+    def test_webtoon_429_on_the_next_run_too_fails(self):
+        memory = self.memory()
+        self.run_watch(self.with_429(), memory=memory)
+        code, out, _ = self.run_watch(self.with_429(NOW + 9 * HOUR), now=NOW + 9 * HOUR, memory=memory)
+        self.assertEqual(code, 1)
+        self.assertIn('웹툰 서버 HTTP 429, 9시간째 이어짐', self.error_line(out))
+
+    def test_a_good_answer_between_two_429_starts_over(self):
+        memory = self.memory()
+        for hours, answers in ((0, self.with_429()), (12, self.healthy_at(NOW + 12 * HOUR)),
+                               (24, self.with_429(NOW + 24 * HOUR))):
+            code, out, _ = self.run_watch(answers, now=NOW + hours * HOUR, memory=memory)
+            self.assertEqual(code, 0, out)
+
+    def test_a_503_between_two_429_does_not_reset_the_clock(self):
+        memory = self.memory()
+        down = self.healthy()
+        down[watch.TARGETS[2][1]] = [(503, None)]
+        codes = [self.run_watch(answers, now=NOW + hours * HOUR, memory=memory)[0] for hours, answers in (
+            (0, self.with_429()), (12, down), (24, self.with_429(NOW + 24 * HOUR)))]
+        self.assertEqual(codes, [0, 1, 1])
+
+    def test_lasting_429_from_another_site_fails_at_once(self):
+        code, out, calls = self.run_watch(self.with_429(target=0), memory=self.memory())
+        self.assertEqual((code, calls[watch.TARGETS[0][1]]), (1, 6))
+        self.assertIn('레시피 HTTP 429', self.error_line(out))
+
+    def test_one_unsorted_line_passes_until_the_site_drops_it(self):
+        memory = self.memory()
+        for hours in range(0, 6 * 24 + 12, 12):  # the site stops counting it after about 6 days
+            now = NOW + hours * HOUR
+            code, out, _ = self.run_watch(self.with_lines(1, now), now=now, memory=memory)
+            self.assertEqual(code, 0, out)
+            self.assertIn('::warning::', out)
+            self.assertIn('주문 자동 등록(unresolved_lines) 1줄', out)
+
+    def test_lines_that_stay_for_a_week_fail(self):
+        memory = self.memory()
+        codes = [self.run_watch(self.with_lines(2, NOW + h * HOUR), now=NOW + h * HOUR, memory=memory)
+                 for h in range(0, 7 * 24 + 12, 12)]
+        self.assertEqual([code for code, _, _ in codes], [0] * 14 + [1])
+        self.assertIn('2줄, 7일째 이어짐', self.error_line(codes[-1][1]))
+
+    def test_no_answer_in_between_keeps_the_week_running(self):
+        memory = self.memory()
+        self.run_watch(self.with_lines(1), memory=memory)
+        for days in (2, 4, 6):
+            now = NOW + days * 24 * HOUR
+            down = self.healthy_at(now)
+            down[watch.TARGETS[0][1]] = [(None, None)]
+            self.assertEqual(self.run_watch(down, now=now - HOUR, memory=memory)[0], 1)
+            self.assertEqual(self.run_watch(self.with_lines(1, now), now=now, memory=memory)[0], 0)
+        now = NOW + 7 * 24 * HOUR
+        self.assertEqual(self.run_watch(self.with_lines(1, now), now=now, memory=memory)[0], 1)
+
+    def test_piled_up_lines_fail_at_once(self):
+        code, out, _ = self.run_watch(self.with_lines(3), memory=self.memory())
+        self.assertEqual(code, 1)
+        self.assertIn('unresolved_lines', self.error_line(out))
+
+    def test_unsorted_lines_never_hide_another_reason(self):
+        for why in (('fail_streak', 'unresolved_lines'), ('unresolved_lines', 'no_run_3h'), ('no_orders_72h',)):
+            code, out, _ = self.run_watch(self.with_lines(1, why=why), memory=self.memory())
+            self.assertEqual(code, 1)
+            self.assertIn(why[-1], self.error_line(out))
+
+    def test_unsorted_lines_never_hide_another_check(self):
+        backup = {'name': '매일 백업', 'status': 'warn', 'why': ['no_daily_backup_30h']}
+        code, out, _ = self.run_watch(self.with_lines(1, extra=[backup]), memory=self.memory())
+        self.assertEqual(code, 1)
+        self.assertIn('매일 백업(no_daily_backup_30h)', self.error_line(out))
+
+    def test_unknown_number_of_lines_fails(self):
+        for count in (None, 'x', True, 0):
+            code, _, _ = self.run_watch(self.with_lines(count), memory=self.memory())
+            self.assertEqual(code, 1)
+
+    def test_broken_or_old_memory_starts_over(self):
+        case = {'레시피:lines': {'since': NOW - 30 * 24 * HOUR, 'last': NOW - 4 * 24 * HOUR}}
+        future = {'레시피:lines': {'since': NOW + HOUR, 'last': NOW + 2 * HOUR}}
+        for text in ('', '[]', '{"x": 1}', '{"레시피:lines": {"since": "y"}}', json.dumps(case), json.dumps(future)):
+            memory = self.memory()
+            Path(memory).write_text(text, encoding='utf-8')
+            self.assertEqual(self.run_watch(self.with_lines(1), memory=memory)[0], 0, text)
+            self.assertEqual(json.loads(Path(memory).read_text(encoding='utf-8')),
+                             {'레시피:lines': {'since': NOW, 'last': NOW}})
+
+    def test_healthy_run_empties_the_memory(self):
+        memory = self.memory()
+        self.run_watch(self.with_lines(1), memory=memory)
+        self.run_watch(self.healthy(), memory=memory)
+        self.assertEqual(Path(memory).read_text(encoding='utf-8'), '{}')  # the workflow compares this text
 
 
 @unittest.skipUnless(shutil.which('git') and shutil.which('bash'), 'git and bash are required')
