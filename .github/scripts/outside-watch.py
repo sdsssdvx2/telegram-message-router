@@ -3,14 +3,32 @@
 Fails (exit 1, one ::error:: line) when a page answers 503 or another error,
 does not answer, says "warn", or the webtoon server's daily run is paused,
 stuck or more than a day old. Reads only; sends nothing anywhere.
+
+Two things are not a breakdown by themselves. They show as a ::warning:: line
+and fail the run only when they last (the limits are just below):
+- a few order lines the recipe site could not sort. It retries them itself and
+  drops them from its count after about 6 days.
+- HTTP 429 from the webtoon server. Render answers 429 for a sleeping free
+  server at times; the request never reaches the server.
+How long something has lasted comes from a small memory file, which the
+workflow keeps in the Actions cache between runs.
 """
 import json
+import os
 import sys
 import time
 import urllib.error
 import urllib.request
 
-DAY, STUCK = 24 * 3600, 6 * 3600
+HOUR = 3600
+DAY, STUCK = 24 * HOUR, 6 * HOUR
+
+# Limits for the two tolerated cases.
+LINES_FAIL_AT = 3            # this many unsorted order lines at once: fail right away
+LINES_FAIL_AFTER = 7 * DAY   # fewer, but there on every run for this long: fail
+BUSY_TRIES, BUSY_PAUSE = 6, 60  # a 429 is asked again, 6 times over 5 minutes
+BUSY_FAIL_AFTER = 6 * HOUR   # still 429 on a later run at least this long after the first: fail
+FORGET = 3 * DAY             # a memory not refreshed for this long starts over
 TARGETS = (
     ('레시피', 'https://my-little-kitchen.joj2035.workers.dev/healthz', 'checks'),
     ('영양제', 'https://supplement-ledger.joj2035.workers.dev/healthz', 'checks'),
@@ -41,17 +59,34 @@ def seconds(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
-def checks_problem(name, data):
-    if data.get('status') == 'ok':
+def unsorted_lines(check):
+    """How many order lines, when that is all this check warns about; else None."""
+    last_run = check.get('last_run')
+    count = last_run.get('unresolved') if isinstance(last_run, dict) else None
+    if check.get('why') != ['unresolved_lines'] or type(count) is not int:
         return None
+    return count if 0 < count < LINES_FAIL_AT else None
+
+
+def checks_problem(name, data):
+    """(problem that fails now or None, tolerated case or None)."""
+    if data.get('status') == 'ok':
+        return None, None
     if data.get('status') != 'warn':
-        return '%s 상태 값 이상' % name
-    warned = []
+        return '%s 상태 값 이상' % name, None
+    warned, tolerated = [], None
     for check in data.get('checks') or []:
         if isinstance(check, dict) and check.get('status') == 'warn':
             why = ','.join(str(w) for w in check.get('why') or [])
-            warned.append(str(check.get('name') or '?') + ('(%s)' % why if why else ''))
-    return '%s warn: %s' % (name, ' / '.join(warned) or '항목 모름')
+            text = str(check.get('name') or '?') + ('(%s)' % why if why else '')
+            count = unsorted_lines(check)
+            if count:
+                tolerated = ('lines', LINES_FAIL_AFTER, '%s warn: %s %d줄' % (name, text, count))
+            else:
+                warned.append(text)
+    if warned or not tolerated:
+        return '%s warn: %s' % (name, ' / '.join(warned) or '항목 모름'), tolerated
+    return None, tolerated
 
 
 def webtoon_problem(name, data, now):
@@ -78,31 +113,80 @@ def webtoon_problem(name, data, now):
 
 
 def check(name, url, kind, attempts=3, pause=20, timeout=90, sleep=time.sleep, now=time.time):
-    for attempt in range(attempts):
+    """(problem that fails now or None, tolerated case or None, whether the page was read)."""
+    tries = busy = 0
+    while True:
         status, data = fetch(url, timeout)
+        if status == 429:
+            busy += 1
+            if busy >= BUSY_TRIES:
+                break
+            sleep(BUSY_PAUSE)
+            continue
+        tries += 1
         refresh = data.get('refresh') if data is not None else None
         retry = status is None or status >= 500 or (
             kind == 'webtoon' and status == 200 and data is not None
             and not (isinstance(refresh, dict) and refresh.get('loaded')))
-        if not retry or attempt == attempts - 1:
+        if not retry or tries >= attempts:
             break
         sleep(pause)
     if status is None:
-        return '%s 응답 없음' % name
+        return '%s 응답 없음' % name, None, False
+    if status == 429 and kind == 'webtoon':
+        return None, ('busy', BUSY_FAIL_AFTER, '%s HTTP 429' % name), False
     if status != 200:
-        return '%s HTTP %s' % (name, status)
+        return '%s HTTP %s' % (name, status), None, False
     if data is None:
-        return '%s 응답이 JSON이 아님' % name
-    return webtoon_problem(name, data, now()) if kind == 'webtoon' else checks_problem(name, data)
+        return '%s 응답이 JSON이 아님' % name, None, False
+    if kind == 'webtoon':
+        return webtoon_problem(name, data, now()), None, True
+    return checks_problem(name, data) + (True,)
 
 
-def main(targets=TARGETS, **options):
-    problems = []
+def load_memory(path, now):
+    """{case: {'since': first seen, 'last': last seen}}; anything odd or old is dropped."""
+    try:
+        with open(path, encoding='utf-8') as file:
+            data = json.load(file)
+    except (OSError, ValueError, TypeError):
+        return {}
+    memory = {}
+    for key, entry in (data.items() if isinstance(data, dict) else ()):
+        since, last = (seconds(entry.get(k)) for k in ('since', 'last')) if isinstance(entry, dict) else (None, None)
+        if since is not None and last is not None and since <= last <= now and now - last <= FORGET:
+            memory[key] = {'since': since, 'last': last}
+    return memory
+
+
+def lasted(age):
+    return '%d일' % (age // DAY) if age >= DAY else '%d시간' % (age // HOUR)
+
+
+def main(targets=TARGETS, memory_path=None, now=time.time, **options):
+    memory, kept, problems = load_memory(memory_path, now()), {}, []
     for name, url, kind in targets:
-        problem = check(name, url, kind, **options)
-        print('%s: %s' % (name, problem or 'ok'), flush=True)
-        if problem:
-            problems.append(problem)
+        problem, tolerated, was_read = check(name, url, kind, now=now, **options)
+        found = [problem] if problem else []
+        if not was_read:
+            # Nothing was learned about older cases of this target: keep their clock.
+            kept.update({key: entry for key, entry in memory.items() if key.startswith(name + ':')})
+        if tolerated:
+            case, limit, text = tolerated
+            key, moment = '%s:%s' % (name, case), now()
+            since = memory[key]['since'] if key in memory else moment
+            kept[key] = {'since': since, 'last': moment}
+            age = moment - since
+            if age >= limit:
+                found.append('%s, %s째 이어짐' % (text, lasted(age)))
+            else:
+                print('::warning::아직 실패로 보지 않음: %s (처음 본 지 %s, %s 이상 이어지면 실패)'
+                      % (text, lasted(age), lasted(limit)), flush=True)
+        print('%s: %s' % (name, '; '.join(found) or ('지켜보는 중' if tolerated else 'ok')), flush=True)
+        problems += found
+    if memory_path:
+        with open(memory_path, 'w', encoding='utf-8') as file:
+            json.dump(kept, file, ensure_ascii=False)
     if problems:
         line = '바깥 감시 실패: ' + '; '.join(problems)
         print('::error::' + line, flush=True)
@@ -111,4 +195,4 @@ def main(targets=TARGETS, **options):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(main(memory_path=os.environ.get('OUTSIDE_WATCH_MEMORY')))

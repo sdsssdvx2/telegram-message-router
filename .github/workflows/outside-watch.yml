@@ -13,11 +13,44 @@ concurrency:
   group: outside-watch
   cancel-in-progress: false
 
+env:
+  # When a tolerated problem was first seen. Only case names and times.
+  OUTSIDE_WATCH_MEMORY: outside-watch-memory.json
+
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Bring back the memory of the last run
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.OUTSIDE_WATCH_MEMORY }}
+          key: outside-watch-memory-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: outside-watch-memory-
       - name: Read my-little-kitchen, supplement-ledger and webtoon health
         run: python3 .github/scripts/outside-watch.py
+      # Also after a failed watch: the clock of the other cases must go on.
+      - name: Keep the memory for the next run
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.OUTSIDE_WATCH_MEMORY }}
+          key: outside-watch-memory-${{ github.run_id }}-${{ github.run_attempt }}
+      # The save step never fails by itself. Without a memory a lasting problem
+      # would look new on every run, so a missing one is reported.
+      - name: Look up the kept memory
+        if: ${{ !cancelled() }}
+        id: kept
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.OUTSIDE_WATCH_MEMORY }}
+          key: outside-watch-memory-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+      - name: Fail when a problem is being watched but its memory was not kept
+        if: ${{ !cancelled() && steps.kept.outputs.cache-hit != 'true' }}
+        run: |
+          if [ "$(cat "$OUTSIDE_WATCH_MEMORY" 2>/dev/null)" = '{}' ]; then exit 0; fi
+          echo '::error::바깥 감시가 지켜보는 문제의 기억을 저장하지 못함'
+          exit 1
