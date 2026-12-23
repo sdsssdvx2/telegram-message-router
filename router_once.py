@@ -5,7 +5,7 @@ import sys
 from typing import Optional
 
 from pyrogram import Client, utils as pyrogram_utils
-from pyrogram.enums import MessageEntityType
+from pyrogram.enums import ChatType, MessageEntityType
 from pyrogram.errors import FloodWait, RPCError
 
 
@@ -13,6 +13,15 @@ SESSION_STRING = os.environ["TG_SESSION_STRING"].strip()
 SOURCE_CHAT_ID = int(os.environ["SOURCE_CHAT_ID"])
 DOCUMENT_TARGET_CHAT_ID = int(os.environ["DOCUMENT_TARGET_CHAT_ID"])
 LINK_TARGET_CHAT_ID = int(os.environ["LINK_TARGET_CHAT_ID"])
+
+
+def parse_ids(text: str) -> frozenset:
+    return frozenset(int(part) for part in re.findall(r"-?\d+", text or ""))
+
+
+# Optional: more senders to route from a group source, as comma-separated IDs
+# (for example the account's own helper bot).
+EXTRA_SENDER_IDS = parse_ids(os.environ.get("SOURCE_EXTRA_SENDER_IDS", ""))
 
 # Pyrogram 2.0.106 only knows the old channel ID range and rejects channels
 # created more recently ("Peer id invalid"). Widen the accepted range.
@@ -47,6 +56,25 @@ def is_link_text(message) -> bool:
         entity.type in (MessageEntityType.URL, MessageEntityType.TEXT_LINK)
         for entity in (message.entities or [])
     )
+
+
+def is_from_source_owner(message) -> bool:
+    """Which source messages count, by the kind of chat the source is.
+
+    - the account's own messages: always, forwarded posts included
+    - a channel: its posts
+    - a one-to-one chat with a bot: that bot's messages
+    - EXTRA_SENDER_IDS: wherever they write
+    """
+    sender = message.from_user
+    if message.outgoing or (sender is not None and sender.is_self):
+        return True
+
+    if message.chat.type in (ChatType.CHANNEL, ChatType.BOT):
+        return True
+
+    author = sender or message.sender_chat
+    return author is not None and author.id in EXTRA_SENDER_IDS
 
 
 def parse_state(text: str) -> Optional[tuple[int, int]]:
@@ -112,6 +140,9 @@ async def find_state_message(app: Client):
             if msg.id in seen_ids:
                 continue
             seen_ids.add(msg.id)
+
+            if msg.forward_date is not None:
+                continue  # the router writes its checkpoint itself
 
             parsed = parse_state(msg.text or "")
             if parsed and parsed[0] == SOURCE_CHAT_ID:
@@ -221,11 +252,15 @@ async def cycle(app: Client, quiet: bool = False) -> None:
         since_checkpoint = 0
         already_there = None
         skipped = 0
+        not_routed = 0
 
         for msg in pending:
             forwarded = False
 
-            if is_document(msg):
+            routable = is_document(msg) or is_link_text(msg)
+            if routable and not is_from_source_owner(msg):
+                not_routed += 1
+            elif is_document(msg):
                 if already_there is None:
                     already_there = await existing_document_ids(app)
 
@@ -254,6 +289,8 @@ async def cycle(app: Client, quiet: bool = False) -> None:
         await save_state(app, state_message, last_processed_id)
         if skipped:
             print(f"[SKIP] {skipped} document(s) already in the destination.", flush=True)
+        if not_routed:
+            print(f"[NOT ROUTED] {not_routed} message(s) from other senders.", flush=True)
         print("[DONE] Checkpoint updated.", flush=True)
     finally:
         if state_message is not None and last_processed_id is not None:

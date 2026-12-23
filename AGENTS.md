@@ -4,7 +4,7 @@
 
 ## 1. 이 저장소가 하는 일
 
-본래 일은 텔레그램 라우터다. `router_once.py`가 Pyrogram 사용자 세션으로 한 채팅을 읽어, 파일(문서)은 문서용 채팅으로, URL이 든 일반 글은 링크용 채팅으로 전달하고, 마지막 처리 위치를 계정의 "저장한 메시지"에 기록한다(`README.md`, `router_once.py`). 운영은 상시 켜진 서버에서 `ROUTER_LOOP_SECONDS=60`으로 돌고, GitHub Actions `router.yml`은 수동 실행용으로만 남아 있다(`README.md`, `.github/workflows/router.yml` 주석). 이 공개 저장소는 그 밖에 다른 저장소·서비스를 위한 예약 워크플로도 품고 있다: 비공개 `eternal-android-builds`·`onetab-private-sync-builds` 빌드를 조건부로 dispatch하는 감시(`eternal-android-monitor.yml`, `onetab-upstream-monitor.yml`, `eternal-bridge-validate-once.yml`), Render의 노션 웹툰 동기화 서버를 깨우는 디스패처(`notion-webtoon-refresh.yml` — 주 깨우기는 허브 서버의 `webtoon-keeper.timer`(10분)이고 이것은 **예비**, 웹툰 동기화 저장소는 `sdsssdvx2/notion-webtoon-sync`), 다른 서비스들의 `/healthz`를 읽는 바깥 감시(`outside-watch.yml`), 예약 워크플로 자동 정지를 막는 주간 keepalive 커밋(`keepalive.yml`).
+본래 일은 텔레그램 라우터다. `router_once.py`가 Pyrogram 사용자 세션으로 한 채팅을 읽어, 파일(문서)은 문서용 채팅으로, URL이 든 일반 글은 링크용 채팅으로 전달하고, 마지막 처리 위치를 계정의 "저장한 메시지"에 기록한다(`README.md`, `router_once.py`). 채널과 봇 대화는 그곳의 글을, 그 밖의 채팅은 계정 주인이 올린 글(전달한 글 포함)을 옮긴다. 운영은 상시 켜진 서버에서 `ROUTER_LOOP_SECONDS=60`으로 돌고, GitHub Actions `router.yml`은 수동 실행용으로만 남아 있다(`README.md`, `.github/workflows/router.yml` 주석). 이 공개 저장소는 그 밖에 다른 저장소·서비스를 위한 예약 워크플로도 품고 있다: 비공개 `eternal-android-builds`·`onetab-private-sync-builds` 빌드를 조건부로 dispatch하는 감시(`eternal-android-monitor.yml`, `onetab-upstream-monitor.yml`, `eternal-bridge-validate-once.yml`), Render의 노션 웹툰 동기화 서버를 깨우는 디스패처(`notion-webtoon-refresh.yml` — 주 깨우기는 허브 서버의 `webtoon-keeper.timer`(10분)이고 이것은 **예비**, 웹툰 동기화 저장소는 `sdsssdvx2/notion-webtoon-sync`), 다른 서비스들의 `/healthz`를 읽는 바깥 감시(`outside-watch.yml`), 예약 워크플로 자동 정지를 막는 주간 keepalive 커밋(`keepalive.yml`).
 
 ## 2. 운영 브랜치와 배포 방식
 
@@ -16,7 +16,7 @@
   - `.github/workflows/onetab-upstream-monitor.yml` 변경 → 공식 OneTab이 더 새로우면 `onetab-private-sync-builds`의 `onetab-upstream-build.yml`을 dispatch.
   - `.github/workflows/notion-webtoon-refresh.yml` 변경 → Render 웹툰 서버 `/api/scheduled-refresh`를 OIDC 토큰으로 호출.
 - 예약: Eternal 감시 `11 */2 * * *`, OneTab 감시 `37 * * * *`, 웹툰 디스패처 UTC 21~23시 여러 번 + `17 3,9 * * *`, 바깥 감시 `30 0,12 * * *`, keepalive `37 4 * * 0`(일요일, `main`에 커밋·push) (각 워크플로 파일).
-- PR 때만 도는 테스트: `eternal-android-monitor-test.yml`, `watch-tests.yml`(정해진 paths가 바뀐 PR만).
+- PR 때만 도는 테스트: `eternal-android-monitor-test.yml`, `watch-tests.yml`, `router-tests.yml`(정해진 paths가 바뀐 PR만).
 - 이 문서 같은 PR은 `main`으로 올린다. 루트 `AGENTS.md`는 어떤 워크플로의 paths에도 없어 병합해도 아무 워크플로가 돌지 않는다.
 
 - 바깥 감시의 판정: 처리 못 한 주문 줄 1~2개와 웹툰 서버의 429는 바로 실패시키지 않고 실행 화면에 경고(`::warning::`)로만 남긴다. 줄이 3개 이상이거나 7일 이어지면, 429가 다음 실행(6시간 넘게 뒤)에도 그대로면 실패한다. 한도는 `.github/scripts/outside-watch.py` 맨 위 상수, 언제 처음 봤는지는 Actions 캐시(`outside-watch-memory-…`)에 있다. 캐시를 지우면 세던 날수만 처음으로 돌아간다.
@@ -28,6 +28,7 @@
 ```
 python .github/scripts/test-eternal-android-monitor.py   # eternal-android-monitor-test.yml
 python3 .github/scripts/test-watch-workflows.py          # watch-tests.yml
+python .github/scripts/test-router.py                    # router-tests.yml (requirements.txt의 패키지 필요)
 ```
 
 라우터 실행(실제 텔레그램 계정에 접속해 메시지를 전달하므로 시험용이 아님):
@@ -37,7 +38,7 @@ python -m pip install -r requirements.txt   # Pyrogram==2.0.106, TgCrypto==1.2.5
 python router_once.py                        # TG_SESSION_STRING 등 4개 환경 변수 필요
 ```
 
-라우터용 단위 테스트는 없다(저장소에 없음). 이번 작성 때 어떤 명령도 실행하지 않았다.
+라우터용 단위 테스트는 `test-router.py`다(2026-12-24 추가). 지어낸 메시지를 Pyrogram의 실제 해석 코드로 만들어 `router_once.py`의 한 바퀴를 돌리며, 접속도 세션도 쓰지 않는다.
 
 ## 4. 건드리면 안 되는 것
 
@@ -62,6 +63,7 @@ python router_once.py                        # TG_SESSION_STRING 등 4개 환경
 | `SOURCE_CHAT_ID` | secret | 읽을 채팅(`router.yml`, `router_once.py`) |
 | `DOCUMENT_TARGET_CHAT_ID` | secret | 파일을 보낼 채팅(`router.yml`, `router_once.py`) |
 | `LINK_TARGET_CHAT_ID` | secret | 링크를 보낼 채팅(`router.yml`, `router_once.py`) |
+| `SOURCE_EXTRA_SENDER_IDS` | 환경 변수(선택) | 원본이 단체방일 때 함께 옮길 보낸이 ID들, 쉼표로 구분(`router_once.py`). 값은 커밋하지 않는다 |
 | `ROUTER_LOOP_SECONDS` | 환경 변수(선택) | 0이면 한 번, 양수면 N초마다 반복(`router_once.py`, `README.md`) |
 | `PRIVATE_AUTOMATION_TOKEN` | secret | 비공개 저장소 워크플로 조회·dispatch(`eternal-android-monitor.yml`, `eternal-bridge-validate-once.yml`, `onetab-upstream-monitor.yml`) |
 | `github.token` | 자동 | 공개 API 조회(`eternal-android-monitor.yml`의 `PUBLIC_GITHUB_TOKEN`) |

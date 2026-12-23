@@ -1,0 +1,24 @@
+name: Test router
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'router_once.py'
+      - 'requirements.txt'
+      - '.github/scripts/test-router.py'
+      - '.github/workflows/router-tests.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - run: python .github/scripts/test-router.py
