@@ -5,7 +5,7 @@ import sys
 from typing import Optional
 
 from pyrogram import Client, utils as pyrogram_utils
-from pyrogram.enums import MessageEntityType
+from pyrogram.enums import ChatType, MessageEntityType
 from pyrogram.errors import FloodWait, RPCError
 
 
@@ -13,6 +13,10 @@ SESSION_STRING = os.environ["TG_SESSION_STRING"].strip()
 SOURCE_CHAT_ID = int(os.environ["SOURCE_CHAT_ID"])
 DOCUMENT_TARGET_CHAT_ID = int(os.environ["DOCUMENT_TARGET_CHAT_ID"])
 LINK_TARGET_CHAT_ID = int(os.environ["LINK_TARGET_CHAT_ID"])
+
+
+# Chats where every member's posts are routed, whoever wrote them.
+SHARED_CHATS = (ChatType.CHANNEL, ChatType.GROUP, ChatType.SUPERGROUP, ChatType.BOT)
 
 # Pyrogram 2.0.106 only knows the old channel ID range and rejects channels
 # created more recently ("Peer id invalid"). Widen the accepted range.
@@ -47,6 +51,20 @@ def is_link_text(message) -> bool:
         entity.type in (MessageEntityType.URL, MessageEntityType.TEXT_LINK)
         for entity in (message.entities or [])
     )
+
+
+def is_routed_source(message) -> bool:
+    """Which source messages count, by the kind of chat the source is.
+
+    - a channel, a group, or a chat with a bot: every post, whoever wrote it
+    - a one-to-one chat with a person (or Saved Messages): the account's own
+      messages only, forwarded posts included
+    """
+    if message.chat.type in SHARED_CHATS:
+        return True
+
+    sender = message.from_user
+    return bool(message.outgoing or (sender is not None and sender.is_self))
 
 
 def parse_state(text: str) -> Optional[tuple[int, int]]:
@@ -112,6 +130,9 @@ async def find_state_message(app: Client):
             if msg.id in seen_ids:
                 continue
             seen_ids.add(msg.id)
+
+            if msg.forward_date is not None:
+                continue  # the router writes its checkpoint itself
 
             parsed = parse_state(msg.text or "")
             if parsed and parsed[0] == SOURCE_CHAT_ID:
@@ -221,11 +242,15 @@ async def cycle(app: Client, quiet: bool = False) -> None:
         since_checkpoint = 0
         already_there = None
         skipped = 0
+        not_routed = 0
 
         for msg in pending:
             forwarded = False
 
-            if is_document(msg):
+            routable = is_document(msg) or is_link_text(msg)
+            if routable and not is_routed_source(msg):
+                not_routed += 1
+            elif is_document(msg):
                 if already_there is None:
                     already_there = await existing_document_ids(app)
 
@@ -254,6 +279,8 @@ async def cycle(app: Client, quiet: bool = False) -> None:
         await save_state(app, state_message, last_processed_id)
         if skipped:
             print(f"[SKIP] {skipped} document(s) already in the destination.", flush=True)
+        if not_routed:
+            print(f"[NOT ROUTED] {not_routed} message(s) the other person wrote.", flush=True)
         print("[DONE] Checkpoint updated.", flush=True)
     finally:
         if state_message is not None and last_processed_id is not None:
