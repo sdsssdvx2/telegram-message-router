@@ -6,7 +6,8 @@ A small GitHub Actions workflow that periodically checks one Telegram chat and r
 
 - Telegram documents/files are forwarded to the document destination.
 - Plain text messages containing a URL are forwarded to the link destination.
-- Photos, ordinary videos, GIFs, voice messages, video notes, stickers, and media captions are ignored.
+- Links to a few file sites (`linkfetch.py`), also in captions, are downloaded and the files are sent to the document destination; if that fails, the message goes to the link destination.
+- Photos, ordinary videos, GIFs, voice messages, video notes, stickers, and other media captions are ignored.
 - The source can be a channel, a group, or a one-to-one chat. From a channel, a group, or a bot chat, every post is routed, whoever wrote it; from a one-to-one chat with a person, only the account's own messages are routed (forwarded posts included).
 - The last processed position is stored in the account's Saved Messages.
 - Chat identifiers and the Telegram session are supplied only through GitHub Actions repository secrets.
