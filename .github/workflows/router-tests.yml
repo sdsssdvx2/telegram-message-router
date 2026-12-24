@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'router_once.py'
+      - 'linkfetch.py'
       - 'requirements.txt'
       - '.github/scripts/test-router.py'
       - '.github/workflows/router-tests.yml'

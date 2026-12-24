@@ -7,10 +7,12 @@ import contextlib
 import importlib.util
 import io
 import os
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))  # router_once.py imports linkfetch.py next to it
 OWNER, PERSON, HELPER, OTHER_BOT = 111, 222, 333, 444
 CHANNEL, GROUP, SMALL_GROUP, OTHER_CHANNEL = 5551, 5552, 5553, 5554
 DOCS, LINKS = -1009000000001, -1009000000002
@@ -181,6 +183,48 @@ class RouterTest(unittest.IsolatedAsyncioTestCase):
         self.client.saved.append(note)
         a = await self.client.add(IN_CHANNEL)
         self.assertEqual(await self.route(), [(a, LINKS)])
+
+    async def fetched(self, result=True):
+        """Replace the download step; returns the links it was asked for."""
+        asked = []
+
+        async def fetch_links(app, links, target, note=""):
+            asked.append((links, target, note))
+            return result
+
+        original, router.fetch_links = router.fetch_links, fetch_links
+        self.addCleanup(setattr, router, "fetch_links", original)
+        return asked
+
+    async def test_file_site_link_is_fetched_not_forwarded(self):
+        asked = await self.fetched()
+        await self.client.add(IN_GROUP, sender=by(PERSON), text="book pw 12\nhttps://1.gigafile.nu/0101-abc")
+        self.assertEqual(await self.route(), [])
+        self.assertEqual(asked, [(["https://1.gigafile.nu/0101-abc"], DOCS, "book pw 12")])
+
+    async def test_failed_fetch_and_mixed_links_go_to_the_link_chat(self):
+        await self.fetched(result=False)
+        a = await self.client.add(IN_GROUP, sender=by(PERSON), text="https://1.gigafile.nu/0101-abc")
+        self.assertEqual(await self.route(), [(a, LINKS)])
+        router._checkpoint_cache.clear()
+        self.client.sent.clear()
+        await self.fetched()
+        b = await self.client.add(IN_GROUP, sender=by(PERSON), text="https://1.gigafile.nu/0101-abc https://example.com/a")
+        self.assertIn((b, LINKS), await self.route())
+
+    async def test_the_other_persons_file_link_is_not_fetched(self):
+        asked = await self.fetched()
+        await self.client.add(by(PERSON), sender=by(PERSON), text="1.gigafile.nu/0101-abc")  # no https://, so no link entity
+        self.assertEqual(await self.route(), [])
+        self.assertEqual(asked, [])
+        self.assertIn("[NOT ROUTED] 1 message(s)", self.log.getvalue())
+
+    async def test_only_known_file_sites(self):
+        import linkfetch
+        self.assertEqual(linkfetch.file_links(["https://gigafile.nu.example.com/x https://notgigafile.nu/x"]), [])
+        self.assertEqual(linkfetch.safe_name('attachment; filename="../../a.txt"', "f"), "_.._a.txt")
+        with self.assertRaises(linkfetch.FetchError):
+            linkfetch.fetch("https://gofile.io/d/x", ".")
 
     async def test_no_update_stream(self):
         seen = {}
