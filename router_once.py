@@ -15,13 +15,8 @@ DOCUMENT_TARGET_CHAT_ID = int(os.environ["DOCUMENT_TARGET_CHAT_ID"])
 LINK_TARGET_CHAT_ID = int(os.environ["LINK_TARGET_CHAT_ID"])
 
 
-def parse_ids(text: str) -> frozenset:
-    return frozenset(int(part) for part in re.findall(r"-?\d+", text or ""))
-
-
-# Optional: more senders to route from a group source, as comma-separated IDs
-# (for example the account's own helper bot).
-EXTRA_SENDER_IDS = parse_ids(os.environ.get("SOURCE_EXTRA_SENDER_IDS", ""))
+# Chats where every member's posts are routed, whoever wrote them.
+SHARED_CHATS = (ChatType.CHANNEL, ChatType.GROUP, ChatType.SUPERGROUP, ChatType.BOT)
 
 # Pyrogram 2.0.106 only knows the old channel ID range and rejects channels
 # created more recently ("Peer id invalid"). Widen the accepted range.
@@ -58,23 +53,18 @@ def is_link_text(message) -> bool:
     )
 
 
-def is_from_source_owner(message) -> bool:
+def is_routed_source(message) -> bool:
     """Which source messages count, by the kind of chat the source is.
 
-    - the account's own messages: always, forwarded posts included
-    - a channel: its posts
-    - a one-to-one chat with a bot: that bot's messages
-    - EXTRA_SENDER_IDS: wherever they write
+    - a channel, a group, or a chat with a bot: every post, whoever wrote it
+    - a one-to-one chat with a person (or Saved Messages): the account's own
+      messages only, forwarded posts included
     """
+    if message.chat.type in SHARED_CHATS:
+        return True
+
     sender = message.from_user
-    if message.outgoing or (sender is not None and sender.is_self):
-        return True
-
-    if message.chat.type in (ChatType.CHANNEL, ChatType.BOT):
-        return True
-
-    author = sender or message.sender_chat
-    return author is not None and author.id in EXTRA_SENDER_IDS
+    return bool(message.outgoing or (sender is not None and sender.is_self))
 
 
 def parse_state(text: str) -> Optional[tuple[int, int]]:
@@ -258,7 +248,7 @@ async def cycle(app: Client, quiet: bool = False) -> None:
             forwarded = False
 
             routable = is_document(msg) or is_link_text(msg)
-            if routable and not is_from_source_owner(msg):
+            if routable and not is_routed_source(msg):
                 not_routed += 1
             elif is_document(msg):
                 if already_there is None:
@@ -290,7 +280,7 @@ async def cycle(app: Client, quiet: bool = False) -> None:
         if skipped:
             print(f"[SKIP] {skipped} document(s) already in the destination.", flush=True)
         if not_routed:
-            print(f"[NOT ROUTED] {not_routed} message(s) from other senders.", flush=True)
+            print(f"[NOT ROUTED] {not_routed} message(s) the other person wrote.", flush=True)
         print("[DONE] Checkpoint updated.", flush=True)
     finally:
         if state_message is not None and last_processed_id is not None:

@@ -4,7 +4,7 @@
 
 ## 1. 이 저장소가 하는 일
 
-본래 일은 텔레그램 라우터다. `router_once.py`가 Pyrogram 사용자 세션으로 한 채팅을 읽어, 파일(문서)은 문서용 채팅으로, URL이 든 일반 글은 링크용 채팅으로 전달하고, 마지막 처리 위치를 계정의 "저장한 메시지"에 기록한다(`README.md`, `router_once.py`). 채널과 봇 대화는 그곳의 글을, 그 밖의 채팅은 계정 주인이 올린 글(전달한 글 포함)을 옮긴다. 운영은 상시 켜진 서버에서 `ROUTER_LOOP_SECONDS=60`으로 돌고, GitHub Actions `router.yml`은 수동 실행용으로만 남아 있다(`README.md`, `.github/workflows/router.yml` 주석). 이 공개 저장소는 그 밖에 다른 저장소·서비스를 위한 예약 워크플로도 품고 있다: 비공개 `eternal-android-builds`·`onetab-private-sync-builds` 빌드를 조건부로 dispatch하는 감시(`eternal-android-monitor.yml`, `onetab-upstream-monitor.yml`, `eternal-bridge-validate-once.yml`), Render의 노션 웹툰 동기화 서버를 깨우는 디스패처(`notion-webtoon-refresh.yml` — 주 깨우기는 허브 서버의 `webtoon-keeper.timer`(10분)이고 이것은 **예비**, 웹툰 동기화 저장소는 `sdsssdvx2/notion-webtoon-sync`), 다른 서비스들의 `/healthz`를 읽는 바깥 감시(`outside-watch.yml`), 예약 워크플로 자동 정지를 막는 주간 keepalive 커밋(`keepalive.yml`).
+본래 일은 텔레그램 라우터다. `router_once.py`가 Pyrogram 사용자 세션으로 한 채팅을 읽어, 파일(문서)은 문서용 채팅으로, URL이 든 일반 글은 링크용 채팅으로 전달하고, 마지막 처리 위치를 계정의 "저장한 메시지"에 기록한다(`README.md`, `router_once.py`). 채널·단체방·봇 대화는 누가 올렸든 그곳의 글을 모두, 사람과의 1:1 대화는 계정 주인이 올린 글(전달한 글 포함)만 옮긴다. 운영은 상시 켜진 서버에서 `ROUTER_LOOP_SECONDS=60`으로 돌고, GitHub Actions `router.yml`은 수동 실행용으로만 남아 있다(`README.md`, `.github/workflows/router.yml` 주석). 이 공개 저장소는 그 밖에 다른 저장소·서비스를 위한 예약 워크플로도 품고 있다: 비공개 `eternal-android-builds`·`onetab-private-sync-builds` 빌드를 조건부로 dispatch하는 감시(`eternal-android-monitor.yml`, `onetab-upstream-monitor.yml`, `eternal-bridge-validate-once.yml`), Render의 노션 웹툰 동기화 서버를 깨우는 디스패처(`notion-webtoon-refresh.yml` — 주 깨우기는 허브 서버의 `webtoon-keeper.timer`(10분)이고 이것은 **예비**, 웹툰 동기화 저장소는 `sdsssdvx2/notion-webtoon-sync`), 다른 서비스들의 `/healthz`를 읽는 바깥 감시(`outside-watch.yml`), 예약 워크플로 자동 정지를 막는 주간 keepalive 커밋(`keepalive.yml`).
 
 ## 2. 운영 브랜치와 배포 방식
 
@@ -63,7 +63,6 @@ python router_once.py                        # TG_SESSION_STRING 등 4개 환경
 | `SOURCE_CHAT_ID` | secret | 읽을 채팅(`router.yml`, `router_once.py`) |
 | `DOCUMENT_TARGET_CHAT_ID` | secret | 파일을 보낼 채팅(`router.yml`, `router_once.py`) |
 | `LINK_TARGET_CHAT_ID` | secret | 링크를 보낼 채팅(`router.yml`, `router_once.py`) |
-| `SOURCE_EXTRA_SENDER_IDS` | 환경 변수(선택) | 원본이 단체방일 때 함께 옮길 보낸이 ID들, 쉼표로 구분(`router_once.py`). 값은 커밋하지 않는다 |
 | `ROUTER_LOOP_SECONDS` | 환경 변수(선택) | 0이면 한 번, 양수면 N초마다 반복(`router_once.py`, `README.md`) |
 | `PRIVATE_AUTOMATION_TOKEN` | secret | 비공개 저장소 워크플로 조회·dispatch(`eternal-android-monitor.yml`, `eternal-bridge-validate-once.yml`, `onetab-upstream-monitor.yml`) |
 | `github.token` | 자동 | 공개 API 조회(`eternal-android-monitor.yml`의 `PUBLIC_GITHUB_TOKEN`) |

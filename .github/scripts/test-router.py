@@ -20,10 +20,9 @@ os.environ.update(
     DOCUMENT_TARGET_CHAT_ID=str(DOCS), LINK_TARGET_CHAT_ID=str(LINKS),
 )
 os.environ.pop("ROUTER_LOOP_SECONDS", None)
-os.environ.pop("SOURCE_EXTRA_SENDER_IDS", None)
 
 asyncio.set_event_loop(asyncio.new_event_loop())  # Pyrogram looks for one on import
-from pyrogram import raw, types, utils  # noqa: E402
+from pyrogram import raw, types  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("router_once", ROOT / "router_once.py")
 router = importlib.util.module_from_spec(spec)
@@ -107,7 +106,6 @@ async def saved_message(client, text, fwd=None, number=1):
 class RouterTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         router._checkpoint_cache.clear()
-        router.EXTRA_SENDER_IDS = frozenset()
         self.client = FakeClient()
         self.client.saved.append(await saved_message(self.client, router.state_text(10)))
 
@@ -140,44 +138,43 @@ class RouterTest(unittest.IsolatedAsyncioTestCase):
         b = await self.client.add(IN_CHANNEL, doc=10, fwd=origin)
         self.assertEqual(await self.route(), [(a, LINKS), (b, DOCS)])
 
-    async def test_source_selection(self):
+    async def test_group_posts_by_anyone(self):
         own_origin = T.MessageFwdHeader(date=1, from_id=by(OWNER))
         rows = [
-            dict(peer=IN_GROUP, sender=by(PERSON)),
-            dict(peer=IN_GROUP, sender=by(PERSON), doc=11),
-            dict(peer=IN_GROUP, sender=by(PERSON), edited=5),
-            dict(peer=IN_GROUP, sender=by(PERSON), fwd=own_origin),
-            dict(peer=IN_SMALL_GROUP, sender=by(PERSON)),
-            dict(peer=IN_GROUP, sender=by(OTHER_BOT), doc=12),
-            dict(peer=IN_GROUP, sender=T.PeerChannel(channel_id=GROUP)),
-            dict(peer=IN_GROUP, sender=T.PeerChannel(channel_id=OTHER_CHANNEL)),
-            dict(peer=by(PERSON)),
-            dict(peer=by(PERSON), sender=by(PERSON), doc=13),
+            (dict(peer=IN_GROUP, sender=by(PERSON)), LINKS),
+            (dict(peer=IN_GROUP, sender=by(PERSON), doc=11), DOCS),
+            (dict(peer=IN_GROUP, sender=by(PERSON), edited=5), LINKS),
+            (dict(peer=IN_GROUP, sender=by(PERSON), fwd=own_origin), LINKS),
+            (dict(peer=IN_SMALL_GROUP, sender=by(PERSON)), LINKS),
+            (dict(peer=IN_SMALL_GROUP, sender=by(PERSON), doc=16), DOCS),
+            (dict(peer=IN_GROUP, sender=by(OTHER_BOT), doc=12), DOCS),
+            (dict(peer=IN_GROUP, sender=T.PeerChannel(channel_id=GROUP)), LINKS),
+            (dict(peer=IN_GROUP, sender=T.PeerChannel(channel_id=OTHER_CHANNEL)), LINKS),
         ]
-        for row in rows:
-            with self.subTest(row=rows.index(row)):
+        for number, (row, target) in enumerate(rows):
+            with self.subTest(row=number):
+                await self.asyncSetUp()
+                a = await self.client.add(**row)
+                self.assertEqual(await self.route(), [(a, target)])
+
+    async def test_the_other_person_in_a_one_to_one_chat(self):
+        for number, row in enumerate((dict(peer=by(PERSON)), dict(peer=by(PERSON), sender=by(PERSON), doc=13))):
+            with self.subTest(row=number):
                 await self.asyncSetUp()
                 await self.client.add(**row)
                 self.assertEqual(await self.route(), [])
                 self.assertIn("last_processed_id=11\n", self.client.state[-1])
+                self.assertIn("[NOT ROUTED] 1 message(s)", self.log.getvalue())
+                self.assertNotIn(str(PERSON), self.log.getvalue())
 
     async def test_mixed_batch_keeps_order_and_position(self):
-        await self.client.add(IN_GROUP, sender=by(PERSON))
+        a = await self.client.add(IN_GROUP, sender=by(PERSON))
         b = await self.client.add(IN_GROUP, sender=by(OWNER), out=True)
         await self.client.add(IN_GROUP, sender=by(PERSON), text="no link")
         last = await self.client.add(IN_GROUP, sender=by(PERSON), doc=14)
-        self.assertEqual(await self.route(), [(b, LINKS)])
+        self.assertEqual(await self.route(), [(a, LINKS), (b, LINKS), (last, DOCS)])
         self.assertIn(f"last_processed_id={last}\n", self.client.state[-1])
-        self.assertIn("[NOT ROUTED] 2 message(s)", self.log.getvalue())
-        self.assertNotIn(str(PERSON), self.log.getvalue())
-
-    async def test_extra_sender_ids(self):
-        router.EXTRA_SENDER_IDS = router.parse_ids(f" {OTHER_BOT}, {utils.get_channel_id(OTHER_CHANNEL)}")
-        a = await self.client.add(IN_GROUP, sender=by(OTHER_BOT), doc=15)
-        b = await self.client.add(IN_GROUP, sender=T.PeerChannel(channel_id=OTHER_CHANNEL))
-        await self.client.add(IN_GROUP, sender=by(PERSON))
-        self.assertEqual(await self.route(), [(a, DOCS), (b, LINKS)])
-        self.assertEqual(router.parse_ids(""), frozenset())
+        self.assertNotIn("[NOT ROUTED]", self.log.getvalue())
 
     async def test_checkpoint_is_the_routers_own_note(self):
         note = await saved_message(self.client, router.state_text(999), T.MessageFwdHeader(date=1, from_id=by(PERSON)), 2)
